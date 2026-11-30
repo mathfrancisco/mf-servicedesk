@@ -7,7 +7,7 @@
     "specs": "SPEC-06",
     "dependencies": "Nenhuma",
     "estimate_minutes": "15–30",
-    "status": "Backlog",
+    "status": "Concluído",
     "scope": "Configurar npm workspaces, React/Vite, Express, TS strict, scripts e lockfile.",
     "acceptance": "Frontend e backend executam localmente; scripts e README atualizados."
   },

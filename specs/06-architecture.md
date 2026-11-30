@@ -1,7 +1,7 @@
 # SPEC-06 — Arquitetura
 P0. Monolito modular, React estático servido por Express, uma imagem Docker, MySQL externo. Camadas routes/controller → service → repository/Prisma; Zod nos limites; erros e logs compartilhados. Sem DDD tático completo, microserviços, CQRS, Redis, filas. npm workspaces, TS strict, lockfile. Fixar versões compatíveis de Node/Prisma antes de implementar.
 
-Estrutura planejada (não criada como código executável neste snapshot):
+Estrutura de referência para os próximos cards:
 ```
 apps/api/src/{modules/{auth,clients,tickets,dashboard,health},shared/{errors,middlewares,logger},config,app.ts,server.ts}
 apps/api/prisma/{schema.prisma,migrations,seed.ts}

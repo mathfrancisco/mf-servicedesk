@@ -1,6 +1,6 @@
 # Índice de especificações
 
-Status: propostas, não implementadas. P0 obrigatório; P1 desejável.
+Acompanhe a implementação e o aceite no [backlog](../backlog/README.md). P0 obrigatório; P1 desejável.
 
 - [SPEC-01 — Autenticação e autorização](01-auth.md)
 - [SPEC-02 — Clientes](02-clients.md)

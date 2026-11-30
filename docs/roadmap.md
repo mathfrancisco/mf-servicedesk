@@ -12,4 +12,4 @@ Infra 024 e ferramentas 019 podem iniciar em paralelo cedo. MF-022 depende de de
 
 DoR: objetivo, spec, dependências, critérios verificáveis, escopo pequeno. DoD: requisitos e aceite, tipagem, testes, lint/typecheck, sem segredos, erros tratados, docs, Git, evidências quando aplicável.
 
-Riscos: prazo (priorizar), limites sandbox (salvar código/evidências), custo (orçamento e cleanup), domínio (verificar DNS), rede RDS (testar cedo), deploy (imagem anterior e migrations compatíveis), expansão escopo (congelar P2). Empresa própria confirmada pelo estudante; comprovante/consentimento ainda pendentes. Nenhuma tarefa marcada concluída.
+Riscos: prazo (priorizar), limites sandbox (salvar código/evidências), custo (orçamento e cleanup), domínio (verificar DNS), rede RDS (testar cedo), deploy (imagem anterior e migrations compatíveis), expansão escopo (congelar P2). Empresa própria confirmada pelo estudante; comprovante/consentimento ainda pendentes. O aceite da fundação inicial está registrado no [MF-001](../backlog/cards/MF-001.md).

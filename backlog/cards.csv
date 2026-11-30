@@ -1,5 +1,5 @@
 id,epic,priority,title,specs,dependencies,estimate_minutes,status,scope,acceptance
-MF-001,Foundation,P0,Inicializar repositório e workspace,SPEC-06,Nenhuma,15–30,Backlog,"Configurar npm workspaces, React/Vite, Express, TS strict, scripts e lockfile.",Frontend e backend executam localmente; scripts e README atualizados.
+MF-001,Foundation,P0,Inicializar repositório e workspace,SPEC-06,Nenhuma,15–30,Concluído,"Configurar npm workspaces, React/Vite, Express, TS strict, scripts e lockfile.",Frontend e backend executam localmente; scripts e README atualizados.
 MF-002,Foundation,P0,Configurar ambiente local,"SPEC-06, SPEC-07",MF-001,15–30,Backlog,"Docker Compose MySQL, .env e configuração de conexão.",Banco inicia e app conecta; configuração segura; sem segredos versionados.
 MF-003,Foundation,P0,Schema e migrations,SPEC-07,MF-002,20–40,Backlog,"Implementar três modelos, enums, FKs, índices; versionar migration.",Banco vazio migra; integridade referencial validada.
 MF-004,Foundation,P0,Seed de demonstração,SPEC-07,MF-003,15–25,Backlog,"Provisionar ADMIN e SUPPORT por ambiente, três clientes e vinte tickets fictícios.","Seed idempotente, dados coerentes, sem senha real no Git."
