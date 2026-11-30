@@ -1,0 +1,6 @@
+# SPEC-14 — Entrega acadêmica
+P0. UNIFEOB ADS, 4º trimestre 2026, orientadora Mariangela Martimbianco Santos; Computação em Nuvem e Qualidade de Software; empresa própria aceita conforme confirmação do estudante. Não divulgar termo/CNPJ comprovante em repo público. ODS 9.
+
+Evidências: EC2/RDS/SG/domínio/HTTPS; funcionamento da aplicação; autenticação/permissões; automação deploy; monitoramento CloudWatch; escalabilidade demonstrada ou limitações; CI/CD e resultados de testes. RDS é DBaaS; verificar exigência específica PaaS. Pôster PDF com identificação UNIFEOB/curso, local/data, título, autores e contatos institucionais, resumo/palavras-chave, beneficiado, desafio, ações, resultados reais, referências ABNT. Documento texto com análise das duas unidades. Vídeo 10–15 min. Consentimento assinado e situação cadastral ativa. Relatório de extensão via Intranet no momento da entrega. Progressão AVA acima de 75% em cada unidade. Prazo material: entrega 23–30/11/2026, progressão/correções extensão até 02/12/2026; verificar AVA. Primeira entrega 09–13/11: Formação para Vida, 4 tópicos (ideias/oportunidades, equipe, fatores-chave, ideia empreendedora), PDF ≤5MB.
+
+Aceite: itens enviados pelo estudante, evidências autênticas, sem resultados fabricados, confirmar recebimento e aprovação. Ver docs/academic. MF-029–032.

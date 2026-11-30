@@ -1,0 +1,66 @@
+// Modelagem proposta, ajustar datasource/generator à versão selecionada.
+datasource db {
+  provider = "mysql"
+}
+generator client {
+  provider = "prisma-client-js"
+}
+enum Role {
+  ADMIN
+  SUPPORT
+}
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+}
+enum TicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+}
+model User {
+  id Int @id @default(autoincrement())
+  name String @db.VarChar(120)
+  email String @unique @db.VarChar(254)
+  passwordHash String @map("password_hash")
+  role Role @default(SUPPORT)
+  active Boolean @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  tickets Ticket[]
+  @@map("users")
+}
+model Client {
+  id Int @id @default(autoincrement())
+  name String @db.VarChar(120)
+  company String? @db.VarChar(150)
+  email String? @db.VarChar(254)
+  phone String? @db.VarChar(20)
+  active Boolean @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  tickets Ticket[]
+  @@index([name])
+  @@index([active])
+  @@map("clients")
+}
+model Ticket {
+  id Int @id @default(autoincrement())
+  title String @db.VarChar(150)
+  description String @db.Text
+  status TicketStatus @default(OPEN)
+  priority TicketPriority @default(MEDIUM)
+  clientId Int @map("client_id")
+  createdBy Int @map("created_by")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  resolvedAt DateTime? @map("resolved_at")
+  client Client @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  creator User @relation(fields: [createdBy], references: [id], onDelete: Restrict)
+  @@index([clientId])
+  @@index([createdBy])
+  @@index([status, priority])
+  @@index([createdAt])
+  @@map("tickets")
+}

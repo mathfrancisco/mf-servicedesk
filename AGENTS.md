@@ -1,0 +1,6 @@
+# Engineering instructions
+You are implementing MF ServiceDesk, a documentation-first academic cloud project. Read README, PRD, relevant specs and cards before making changes. Keep one deployable modular monolith, TypeScript, React/Vite, Express, Prisma/MySQL, AWS. No microservices, Redis, queues, CQRS, Kubernetes or AI runtime features. Do not invent requirements, expand scope, fabricate evidence or claim successful deploy/test without executing it.
+
+For each card: inspect repository; confirm dependencies; implement smallest complete change; test acceptance criteria; run lint/typecheck/tests/build when available; update docs; record actual results and unresolved issues. Never commit secrets or real customer data. Protect routes server-side, use secure cookies and HTTPS, validate inputs and enforce state transitions atomically. Work in small branches and PRs; no destructive cloud changes without owner approval. Review schema changes and rollback compatibility.
+
+Roles: Architect MF-001–004; Backend MF-005–007,009,012,013,016; Frontend MF-008,010,014,017,018; QA MF-019–022; DevOps MF-023–028; Docs MF-029–032. MF-011 and MF-015 belong to frontend/backend collaboration. Start with MF-001. P0 before P1; record any deviation. The specs and card acceptance criteria are normative; report conflicts instead of silently changing scope.

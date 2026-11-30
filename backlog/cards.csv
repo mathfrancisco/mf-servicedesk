@@ -1,0 +1,33 @@
+id,epic,priority,title,specs,dependencies,estimate_minutes,status,scope,acceptance
+MF-001,Foundation,P0,Inicializar repositório e workspace,SPEC-06,Nenhuma,15–30,Backlog,"Configurar npm workspaces, React/Vite, Express, TS strict, scripts e lockfile.",Frontend e backend executam localmente; scripts e README atualizados.
+MF-002,Foundation,P0,Configurar ambiente local,"SPEC-06, SPEC-07",MF-001,15–30,Backlog,"Docker Compose MySQL, .env e configuração de conexão.",Banco inicia e app conecta; configuração segura; sem segredos versionados.
+MF-003,Foundation,P0,Schema e migrations,SPEC-07,MF-002,20–40,Backlog,"Implementar três modelos, enums, FKs, índices; versionar migration.",Banco vazio migra; integridade referencial validada.
+MF-004,Foundation,P0,Seed de demonstração,SPEC-07,MF-003,15–25,Backlog,"Provisionar ADMIN e SUPPORT por ambiente, três clientes e vinte tickets fictícios.","Seed idempotente, dados coerentes, sem senha real no Git."
+MF-005,Auth,P0,Serviço de autenticação,"SPEC-01, SPEC-12",MF-003,30–45,Backlog,"Login, logout, bcrypt, JWT cookie, /me.","200 válido, 401 inválido/inativo, logout 204 limpa cookie; sem hash na resposta."
+MF-006,Auth,P0,RBAC e middlewares,"SPEC-01, SPEC-12",MF-005,20–35,Backlog,Validar sessão e consultar usuário ativo/papel atual; exigir perfil.,401 sem sessão ou inativo; 403 SUPPORT em mutação de cliente.
+MF-007,Auth,P0,Segurança e erros,"SPEC-08, SPEC-12",MF-001,20–30,Backlog,"Helmet, rate limit, origem, Zod, error handler e requestId.",400/429 e rejeição de origem indevida; não expõe stack ou segredos.
+MF-008,Auth,P0,Interface de login,"SPEC-01, SPEC-05",MF-005; MF-006,25–40,Backlog,"Formulário, sessão, proteção de rotas, logout.",Login redireciona; erro claro; rota protegida bloqueada sem sessão.
+MF-009,Clients,P0,API de clientes,"SPEC-02, SPEC-08",MF-003; MF-006,30–45,Backlog,"Repository, service, controller, rotas, validação e inativação.","CRUD sem delete físico; ADMIN escreve, SUPPORT lê; histórico preservado."
+MF-010,Clients,P0,Interface de clientes,"SPEC-02, SPEC-05",MF-009,25–40,Backlog,"Tabela e formulário; editar, inativar e reativar.",Fluxo pela UI; perfil somente leitura; loading/erro/sucesso.
+MF-011,Clients,P1,Busca e paginação de clientes,"SPEC-02, SPEC-08",MF-009; MF-010,15–25,Backlog,"Filtro nome/active, page/limit, ordenação estável.","Filtros corretos, resultados paginados e estado vazio tratado."
+MF-012,Tickets,P0,Cadastro e consulta de chamados,"SPEC-03, SPEC-08",MF-009,30–45,Backlog,"Rotas create/list/detail/edit, vínculo e validação de cliente.",201/404/409 corretos; OPEN e autor no servidor; edição restrita.
+MF-013,Tickets,P0,Máquina de estados,SPEC-03,MF-012,25–40,Backlog,Validação centralizada e atualização atômica/condicional de status e resolvedAt.,Transições permitidas; conflito 409; resolução/reabertura atualiza data.
+MF-014,Tickets,P0,Interface de chamados,"SPEC-03, SPEC-05",MF-012; MF-013,30–45,Backlog,"Listagem, criação, detalhes, edição e ações de status.","Fluxo de ciclo de vida completo via navegador, sem Postman."
+MF-015,Tickets,P1,Filtros e pesquisa de chamados,"SPEC-03, SPEC-08",MF-012; MF-014,20–30,Backlog,"Busca título/protocolo, filtros combináveis, paginação.",Filtros e ordenação corretos; parâmetros inválidos rejeitados.
+MF-016,Dashboard,P0,Serviço de indicadores,SPEC-04,MF-013,20–35,Backlog,"Agregações por status/prioridade, taxa e média.",Valores correspondem ao banco completo; zeros/null sem dados.
+MF-017,Dashboard,P0,Interface dashboard,"SPEC-04, SPEC-05",MF-016,25–40,Backlog,"Cards, distribuição, recentes, refetch.","Dados reais da API, responsividade e atualização após mudanças."
+MF-018,Dashboard,P1,Padronizar layout e UX,SPEC-05,MF-008; MF-010; MF-014; MF-017,20–35,Backlog,"Sidebar, tokens, feedback, acessibilidade e estados vazios.","Consistência, teclado, labels e telas responsivas."
+MF-019,Quality,P0,Ferramentas de qualidade,SPEC-10,MF-001,20–30,Backlog,"ESLint, Vitest, Supertest, typecheck, coverage.",Scripts executam; ambiente MySQL isolado definido.
+MF-020,Quality,P0,Testes unitários,SPEC-10,MF-013; MF-016; MF-019,30–60,Backlog,"Validações, auth, regras e métricas.",Casos críticos aprovados e coverage real registrado.
+MF-021,Quality,P0,Testes de integração,"SPEC-08, SPEC-10",MF-020,40–60,Backlog,"Supertest com MySQL isolado, migrations, fixtures e limpeza.","Contratos, RBAC e persistência validados; sem dados reais."
+MF-022,Quality,P1,Interface e desempenho,SPEC-10,MF-017; MF-025,20–40,Backlog,Fluxo E2E e carga k6 controlada 20 VUs.,"Fluxo testado; duração, p95, erro e VUs registrados."
+MF-023,Cloud,P0,Containerizar aplicação,"SPEC-06, SPEC-09",MF-017,20–40,Backlog,"Dockerfile multi-stage, servir React via Express, restart e config.","Imagem construída, inicia, health responde; non-root quando possível."
+MF-024,Cloud,P0,Provisionar AWS,"SPEC-09, SPEC-12",Nenhuma,30–60,Backlog,"EC2, RDS privado, VPC/SG, permissões e custo.","EC2 conecta ao RDS, sem acesso público, evidências redigidas."
+MF-025,Cloud,P0,Deploy e HTTPS,SPEC-09,MF-023; MF-024,30–60,Backlog,"Docker, Nginx, domínio, TLS, migrations e restart.","HTTPS externo, login e persistência funcionam."
+MF-026,Cloud,P0,Pipeline CI,SPEC-11,MF-019; MF-021,25–40,Backlog,"Workflow push/PR com lint, typecheck, unit, integração e build.",Execução real; falha bloqueia publicação.
+MF-027,Cloud,P0,Pipeline CD,SPEC-11,MF-025; MF-026,30–60,Backlog,"GHCR tag SHA, deploy serial, smoke e rollback documentado.",Nova versão aprovada implantada; health/readiness confirmados.
+MF-028,Cloud,P0,Monitoramento e escala,"SPEC-09, SPEC-13",MF-025,20–40,Backlog,"Health/readiness, logs, CloudWatch, alarme CPU e escala vertical se autorizada.","Métricas/alarme visíveis, 503 em falha de banco, escala evidenciada ou limitação registrada."
+MF-029,Academic,P0,Documentação e evidências,SPEC-14,MF-025; MF-026; MF-027; MF-028,30–45,Backlog,"README, ADRs, diagramas, prints reais de aplicação/cloud/qualidade.","Reprodução documentada, evidências sem segredos, estado real explícito."
+MF-030,Academic,P0,Pôster e relatório,SPEC-14,MF-029,45–60,Backlog,"Pôster PDF, análise das duas unidades, ODS, referências ABNT.","Seções obrigatórias, resultados reais e limitações."
+MF-031,Academic,P0,Vídeo de apresentação,SPEC-14,MF-025; MF-026; MF-027; MF-028,25–40,Backlog,Gravar demonstração de 10–15 min.,"Sistema cloud, qualidade, monitoramento e recursos demonstrados sem segredos."
+MF-032,Academic,P0,Entrega acadêmica,SPEC-14,MF-030; MF-031,20–30,Backlog,"Consentimento, CNPJ ativo, PDF, vídeo, relatório, AVA e Intranet.",Envio e confirmação pelo estudante; verificar progressão e aprovação.
