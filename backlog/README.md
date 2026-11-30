@@ -1,6 +1,6 @@
 # Backlog — 8 épicos / 32 cards
 
-P0 essencial; P1 desejável. Todos pendentes. Consulte cada card e as specs antes de implementar.
+P0 essencial; P1 desejável. Consulte o status e as evidências em cada card e as specs antes de implementar.
 
 | ID | Épico | Prioridade | Título | Dependências |
 |---|---|---|---|---|

@@ -2,9 +2,9 @@
 
 > Plataforma web de gestão de chamados técnicos para pequenas empresas de tecnologia, com computação em nuvem, DevOps e qualidade de software.
 
-![Status](https://img.shields.io/badge/status-planejamento-blue) ![Architecture](https://img.shields.io/badge/architecture-modular%20monolith-blue) ![Cloud](https://img.shields.io/badge/cloud-AWS-orange) ![TypeScript](https://img.shields.io/badge/language-TypeScript-3178C6)
+![Status](https://img.shields.io/badge/status-em%20desenvolvimento-blue) ![Architecture](https://img.shields.io/badge/architecture-modular%20monolith-blue) ![Cloud](https://img.shields.io/badge/cloud-AWS-orange) ![TypeScript](https://img.shields.io/badge/language-TypeScript-3178C6)
 
-**Status:** especificação v1.0; implementação, testes, implantação e resultados ainda pendentes. Não há URL de produção ou métricas medidas. Este repositório documenta a proposta antes do desenvolvimento.
+**Status:** fundação em desenvolvimento. O workspace já serve a página inicial e a rota de saúde do processo. As funcionalidades de negócio e a implantação na AWS permanecem pendentes.
 
 ## Índice
 - [Contexto](#contexto)
@@ -61,7 +61,7 @@ Monolito modular em camadas: HTTP → serviços → repositories → Prisma. Fro
 | Operação | Docker, Nginx, GitHub Actions, GHCR |
 | Nuvem | EC2, RDS, CloudWatch |
 
-Fixar versões compatíveis de Node, Prisma e demais dependências no primeiro card, registrar lockfile. Nenhuma dependência foi instalada nesta fase.
+O workspace usa Node 22.23.4, fixado em `.nvmrc`, e dependências com versões exatas em `package-lock.json`. O Prisma 6.19.3 foi selecionado para o ambiente MySQL dos próximos cards.
 
 ## Dados e API
 Três entidades: User (1:N Ticket), Client (1:N Ticket), Ticket. Cliente ativo obrigatório na criação; inativação preserva registros. Status: OPEN → IN_PROGRESS → RESOLVED, IN_PROGRESS → OPEN e RESOLVED → OPEN. Prioridade LOW/MEDIUM/HIGH. Resolução preenche `resolvedAt`; reabertura limpa o campo. Sem exclusão física.
@@ -96,22 +96,24 @@ Metas propostas: p95 ≤ 500 ms em teste controlado de 20 VUs, 80% de cobertura 
 AWS us-east-1 como referência; EC2 pequena, RDS MySQL Single-AZ privado, Nginx HTTPS, Security Groups, CloudWatch. Escala vertical demonstrável se permitida, horizontal com ALB/Auto Scaling como evolução (não alegar implementação sem evidência). RDS é DBaaS; confirmar se PaaS de aplicação adicional é exigido. Controlar custos e remover recursos após demonstração; sandbox educacional é temporário. [Cloud](specs/09-cloud.md) · [Observabilidade](specs/13-observability.md).
 
 ## Desenvolvimento
-Este snapshot é **documentation-first**: ainda não existe aplicação executável. Primeiro implementar MF-001 a MF-004. Após implementação, os comandos previstos (não disponíveis agora) serão:
+Com Node 22.23.4 e npm 10, execute na raiz do repositório:
+
 ```bash
 npm ci
-cp .env.example .env
-# preencher valores locais seguros
-# iniciar banco de desenvolvimento
-docker compose up -d mysql
-npm run db:migrate
-npm run db:seed
 npm run dev
+```
+
+Abra `http://localhost:5173`. O Vite encaminha `/api` ao Express na porta 3000. Use `PORT` para alterar a porta da API nos dois processos. `GET /api/health` verifica a disponibilidade do processo.
+
+```bash
 npm run lint
 npm run typecheck
 npm test
 npm run build
+npm start
 ```
-Os scripts e nomes dos serviços serão confirmados no card MF-001/002. Não usar credenciais de demonstração em produção.
+
+O build compila a SPA e a API. `npm start` serve ambas em `http://localhost:3000`; as rotas `/api` são tratadas separadamente do fallback da SPA.
 
 ## Documentação
 | Documento | Conteúdo |
