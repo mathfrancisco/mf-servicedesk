@@ -9,9 +9,9 @@
     "node": ">=22.13 <23"
   },
   "scripts": {
-    "dev": "concurrently --kill-others --names api,web \"npm run dev -w @mf/api\" \"npm run dev -w @mf/web\"",
+    "dev": "node --env-file-if-exists=.env ./node_modules/concurrently/dist/bin/concurrently.js --kill-others --names api,web \"npm run dev -w @mf/api\" \"npm run dev -w @mf/web\"",
     "build": "npm run build -w @mf/web && npm run build -w @mf/api",
-    "start": "npm run start -w @mf/api",
+    "start": "node --env-file-if-exists=.env apps/api/dist/server.js",
     "lint": "eslint .",
     "typecheck": "npm run typecheck --workspaces",
     "test": "vitest run"

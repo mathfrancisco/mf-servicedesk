@@ -96,14 +96,18 @@ Metas propostas: p95 ≤ 500 ms em teste controlado de 20 VUs, 80% de cobertura 
 AWS us-east-1 como referência; EC2 pequena, RDS MySQL Single-AZ privado, Nginx HTTPS, Security Groups, CloudWatch. Escala vertical demonstrável se permitida, horizontal com ALB/Auto Scaling como evolução (não alegar implementação sem evidência). RDS é DBaaS; confirmar se PaaS de aplicação adicional é exigido. Controlar custos e remover recursos após demonstração; sandbox educacional é temporário. [Cloud](specs/09-cloud.md) · [Observabilidade](specs/13-observability.md).
 
 ## Desenvolvimento
-Com Node 22.23.4 e npm 10, execute na raiz do repositório:
+Com Node 22.23.4 e npm 10, execute na raiz do repositório. Copie o exemplo para criar o arquivo local de configuração, que não é versionado. Defina senhas locais distintas para `MYSQL_PASSWORD` e `MYSQL_ROOT_PASSWORD`, substituindo ambos os placeholders da senha de aplicação pelo mesmo segredo: a senha em `DATABASE_URL` representa o valor de `MYSQL_PASSWORD`, URL-encoded quando tiver caracteres reservados.
 
 ```bash
+cp .env.example .env
 npm ci
+docker compose up -d --wait
 npm run dev
 ```
 
-Abra `http://localhost:5173`. O Vite encaminha `/api` ao Express na porta 3000. Use `PORT` para alterar a porta da API nos dois processos. `GET /api/health` verifica a disponibilidade do processo.
+No Windows PowerShell, use `Copy-Item .env.example .env`. O Compose inicia MySQL 8.4 somente em `127.0.0.1:3306`, com os dados preservados no volume `mf_servicedesk_mysql_data`; a aplicação conecta com `MYSQL_USER`, não com root.
+
+Abra `http://localhost:5173`. O Vite encaminha `/api` ao Express na porta definida por `PORT` (3000 por padrão); os comandos de desenvolvimento e produção carregam `.env` sem substituir variáveis já definidas pelo processo. `GET /api/health` é liveness do processo. `GET /api/ready` executa uma consulta ao MySQL e retorna 503 quando o banco está indisponível. Nesta etapa, `mysql2` implementa a consulta de readiness antes do schema Prisma do MF-003. O prefixo `/api` permanece reservado ao Express; as demais rotas HTML usam o fallback da SPA.
 
 ```bash
 npm run lint
@@ -114,6 +118,12 @@ npm start
 ```
 
 O build compila a SPA e a API. `npm start` serve ambas em `http://localhost:3000`; as rotas `/api` são tratadas separadamente do fallback da SPA.
+
+```bash
+docker compose down
+```
+
+Esse comando remove os containers e preserva o volume local.
 
 ## Documentação
 | Documento | Conteúdo |

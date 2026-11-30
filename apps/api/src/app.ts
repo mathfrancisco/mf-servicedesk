@@ -1,15 +1,22 @@
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import express from 'express';
-import { healthRoutes } from './modules/health/health.routes.js';
+import type { DatabaseHealth } from './config/database.js';
+import { createHealthRoutes } from './modules/health/health.routes.js';
+
+const unavailableDatabase: DatabaseHealth = {
+  isAvailable: async () => false,
+  close: async () => {},
+};
 
 export function createApp({
   webDirectory = fileURLToPath(new URL('../../web/dist/', import.meta.url)),
+  database = unavailableDatabase,
 } = {}) {
   const app = express();
   app.disable('x-powered-by');
 
-  app.use('/api', healthRoutes);
+  app.use('/api', createHealthRoutes(database));
   app.use('/api', (_request, response) => {
     response.status(404).json({ error: { code: 'NOT_FOUND', message: 'Rota não encontrada.' } });
   });
