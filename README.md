@@ -48,7 +48,7 @@ Este README descreve o repositório como ele está. A criação da stack de fund
 | Banco de dados (schema Prisma, migração inicial e seed) | Implementado no repositório. |
 | Testes unitários e de integração | Scripts disponíveis. Resultados não são registrados neste README. |
 | Imagem Docker da aplicação e publicação no GHCR | Pendente. O Dockerfile está no repositório. |
-| CI/CD no GitHub Actions | Pendente. Os workflows estão em `.github/workflows`, sem execução registrada. |
+| CI/CD no GitHub Actions | Parcial. O CI foi executado com sucesso no PR #34. A publicação das imagens e o deploy ainda não foram executados; o deploy automático continua desativado e a role OIDC não foi criada. |
 | Infraestrutura na AWS (EC2, RDS, rede, DNS e HTTPS) | Em andamento. A criação da stack foi iniciada; conectividade com o banco, HTTPS e evidências estão pendentes. |
 | Monitoramento no CloudWatch e alarmes | Em andamento. O alarme de CPU faz parte da stack; a validação e as evidências estão pendentes. |
 | Teste de carga com k6 | Planejado. Não há script no repositório. |

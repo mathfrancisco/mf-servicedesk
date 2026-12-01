@@ -1,4 +1,4 @@
-# Infraestrutura AWS e deploy (MF-023, MF-024, MF-025, MF-028)
+# Infraestrutura AWS e deploy (MF-023, MF-024, MF-025, MF-027, MF-028)
 
 Runbook da demonstração acadêmica: uma EC2 (Amazon Linux 2023, acesso só por SSM), um RDS MySQL 8.4 privado, Nginx com HTTPS (Let's Encrypt, subdomínio DuckDNS), imagens Docker vindas do GHCR. É um servidor único, sem alta disponibilidade.
 
@@ -6,7 +6,7 @@ Cada bloco de código diz onde roda: **[PowerShell/Windows]**, **[CloudShell]** 
 
 ## 0. O que foi testado e o que não foi
 
-Nada abaixo foi executado na AWS por quem escreveu estes arquivos. Não existe evidência de stack criada, de RDS real, de certificado emitido ou de e-mail do SNS recebido. Essas evidências só existirão depois que você executar os passos e registrá-las (seção 10).
+A criação da stack de fundação (`mf-024-foundation.yaml`) foi iniciada em 2026-11-30, e o console da AWS mostrou **`CREATE_COMPLETE`** no mesmo dia. O deploy da aplicação, a conexão com o RDS, o certificado e as demais evidências (como o e-mail do SNS recebido) ainda estão pendentes. Essas evidências só existirão depois que você executar os passos e registrá-las (seção 10). Todo o restante do que está descrito abaixo foi apenas escrito e testado localmente, como indica a tabela. O workflow de CD (seção 16) **nunca foi executado** e a stack OIDC (`mf-027-github-oidc.yaml`) **não existe e não está aprovada**.
 
 | Item | Estado |
 | --- | --- |
@@ -29,7 +29,7 @@ Nada abaixo foi executado na AWS por quem escreveu estes arquivos. Não existe e
 - O plano Free não permite `db.t3.small`; por isso o template só aceita `db.t3.micro` para o RDS. A EC2 pode ir de `t3.micro` para `t3.small` somente se autorizado (seção 14).
 - Um subdomínio DuckDNS que você controla (o hostname não tem valor padrão em lugar nenhum). Você aponta o IP manualmente no site do DuckDNS; nenhum token do DuckDNS é usado.
 - Um e-mail para os alertas (parâmetro `AlertEmail`, escondido com `NoEcho`).
-- As imagens são construídas e publicadas por outro processo (CD): `ghcr.io/mathfrancisco/mf-servicedesk:<SHA completo>` (runtime) e `...:<SHA completo>-migrate`. O servidor **só baixa** imagens (build em 1 GB de RAM não é confiável) e nunca usa `latest`.
+- As imagens são construídas e publicadas pelo workflow de CD (seção 16, nunca executado até agora): `ghcr.io/mathfrancisco/mf-servicedesk:<SHA completo>` (runtime) e `...:<SHA completo>-migrate`. O servidor **só baixa** imagens (build em 1 GB de RAM não é confiável) e nunca usa `latest`.
 - **Pacote GHCR público.** Um pacote novo pode nascer privado mesmo com o repositório público. Antes do primeiro deploy, o dono deve conferir que as imagens não contêm segredos (testado: nenhum `.env`, chave ou segredo nas imagens locais; `.dockerignore` exclui `.env*`, `.git`, `node_modules`, `dist`, `coverage`) e então abrir *Package settings → Change visibility → Public* no GitHub. **Nenhuma credencial de registry é colocada no servidor.**
 - Quem cria a stack precisa de permissão para EC2, VPC, RDS, IAM (roles sem nome), Secrets Manager, SNS, CloudWatch e Budgets.
 
@@ -363,7 +363,75 @@ aws budgets describe-budgets --account-id <id-da-conta> --query 'Budgets[].Budge
 
 Liberar o Elastic IP faz parte do teardown: IPv4 público cobra por hora mesmo ocioso (US$ 0,005 / h). Fora da AWS: apague o registro no DuckDNS e, se quiser, o pacote GHCR (GitHub → Packages). Se a stack travar em `DELETE_FAILED`, leia *Events*, resolva a dependência e apague de novo. Confirme no *Billing → Bills* depois de 24 h que nada novo está sendo cobrado.
 
-## 16. Referências
+## 16. CD: publicar no GHCR e implantar (MF-027)
+
+**Estado: o workflow `.github/workflows/deploy.yml` nunca foi executado e a stack `infra/cloudformation/mf-027-github-oidc.yaml` não existe e não está aprovada.** Tudo abaixo é preparação para você revisar. Nenhuma etapa de publicação ou de deploy descrita nesta seção foi executada no GitHub ou na AWS.
+
+### 16.1 O que o workflow faz
+
+Dispara só em `push` para `main` e em `workflow_dispatch` (e cada job confere `refs/heads/main`); nunca em pull request, `pull_request_target` ou `workflow_run`.
+
+1. `ci`: chama `ci.yml`. Se algum teste falhar, nada é publicado.
+2. `publish` (único job com `packages: write`): confere se as tags do SHA já existem no GHCR. Duas existem: não reconstrói nem sobrescreve nada. Só uma existe: **falha** com mensagem (apague a tag isolada em GitHub > Packages e rode de novo). Nenhuma existe (inclusive pacote novo): constrói `runtime` e `migrate` (linux/amd64, a partir do SHA exato, sem `latest`), **verifica as duas** (usuário não-root, sem Prisma CLI na `runtime`, Prisma presente na `migrate`, nenhum `.env`, labels `org.opencontainers.image.source` e `.revision`) e só então envia as duas. Qualquer erro de rede, de credencial ou HTTP diferente de 404 do registry é falha, nunca "tag ausente".
+3. `deploy` (único job com `id-token: write`): **só roda se a variável de repositório `AWS_DEPLOY_ENABLED` for exatamente `true`** e usa o environment `production`. Assume a role por OIDC (sem chave de acesso guardada), executa por SSM o documento fixo `MF-ServiceDesk-Deploy` (único parâmetro: o SHA de 40 hexadecimais), espera até 20 min e falha em qualquer status diferente de `Success`. Depois testa `https://<hostname>/api/health` e `/api/ready` com certificado estrito e 12 tentativas, e confere por SSM (documento somente leitura `MF-ServiceDesk-DeployedSha`) que `deployed.env` e a imagem do contêiner em execução correspondem ao SHA do run. O resumo do job registra run id, SHA e resultados, sem IDs de instância, IPs ou segredos.
+
+Concorrência: um deploy por vez (`cancel-in-progress: false`). **O GitHub mantém no máximo um run pendente por grupo: se vários commits entram na fila atrás de um deploy em andamento, os runs pendentes mais antigos são descartados.** O commit mais novo contém os anteriores, então ele é o que importa.
+
+O workflow **não faz rollback automático**. O `deploy.sh` já restaura sozinho a imagem anterior quando a nova não fica saudável; se o smoke test falhar, o job falha e imprime como reverter (16.6).
+
+### 16.2 Ordem recomendada (uma vez)
+
+1. Confirme que a stack de fundação terminou e que o servidor foi provisionado (seções 3 a 8.1).
+2. Faça o merge do PR. O workflow roda `ci` e `publish`; o `deploy` fica **pulado** (a variável ainda não existe). Confira em *Actions* que as duas imagens foram enviadas.
+3. **Pacote GHCR público:** um pacote novo nasce privado. Depois de conferir que não há segredos nas imagens, em *Packages > mf-servicedesk > Package settings* use *Change visibility > Public*. O servidor baixa sem credencial. Confira também em *Manage Actions access* que o repositório tem acesso de escrita (o label `source` costuma ligar o pacote ao repositório; sem isso o próximo push com `GITHUB_TOKEN` seria negado).
+4. **Primeiro deploy, manual por SSM** (seção 8.2) com o SHA publicado. É manual porque, antes de o pacote ser público, o servidor não consegue baixar a imagem.
+5. Configure o environment `production` (16.3).
+6. Revise e crie a stack OIDC (16.4).
+7. Crie as variáveis (16.5), deixando `AWS_DEPLOY_ENABLED=true` por **último**.
+
+### 16.3 Environment `production` (antes de criar a role)
+
+*Settings > Environments > New environment > `production`*:
+
+- *Deployment branches and tags*: **Selected branches and tags** com apenas `main`. Sem isso, outra branch que referencie o environment poderia obter a role, pois a confiança da role é pelo nome do environment e não pela branch.
+- *Required reviewers*: você mesmo (ou quem aprova deploys). Observação: se *Prevent self-review* estiver ligado e você for o único revisor, o deploy não poderá ser aprovado.
+
+Um job que cita um environment inexistente o cria **sem proteção**; por isso crie e proteja antes de ativar o deploy.
+
+### 16.4 Stack OIDC (revisar e criar depois)
+
+O template cria (opcionalmente) o provedor OIDC do GitHub, a role de deploy e dois documentos SSM fixos.
+
+- **Provedor:** uma conta só pode ter um provedor para `token.actions.githubusercontent.com`. Veja se já existe com `aws iam list-open-id-connect-providers`; se existir, informe o ARN em `ExistingOidcProviderArn`. Não há `ThumbprintList`: a AWS valida o endpoint do GitHub com sua própria biblioteca de CAs confiáveis e só usa thumbprint como alternativa (documentação do IAM, "Create an OpenID Connect (OIDC) identity provider in IAM").
+- **Subject:** como o job usa environment, o subject é `<prefixo>:environment:production`, **não** uma branch. O prefixo depende de como o GitHub emite o token deste repositório. Repositórios criados a partir de 2026-07-15 usam o formato imutável com IDs (`repo:dono@<id-do-dono>/repo@<id-do-repo>`); os antigos usam `repo:dono/repo`. Leia o valor real (somente leitura, sem segredo): `gh api repos/mathfrancisco/mf-servicedesk/actions/oidc/customization/sub --jq .sub_claim_prefix` e passe o resultado em `GitHubSubjectPrefix`. Se o campo estiver ausente, vale `repo:mathfrancisco/mf-servicedesk`. Um prefixo errado simplesmente impede o assume-role; ele nunca abre acesso a mais. Fonte: GitHub Docs, "OpenID Connect reference" (seções *Filtering for a specific environment* e *Immutable subject claims*).
+- **Confiança:** `aud = sts.amazonaws.com` e `sub` exato (`StringEquals`). Sessão máxima de 1 hora (mínimo da AWS); o workflow pede 45 min.
+- **Permissões da role (apenas):** `ssm:SendCommand` nos dois documentos `MF-ServiceDesk-Deploy` e `MF-ServiceDesk-DeployedSha` e na ARN da única instância (parâmetro `InstanceArn`); `ssm:GetCommandInvocation` em `*`, porque o IAM não oferece escopo por recurso para essa ação (a role consegue ler status/saída de comandos da conta, mas não enviar nenhum outro). **Não** há `AWS-RunShellScript`, nem IAM, EC2, RDS ou Secrets Manager.
+- **O documento de deploy roda o `infra/server/deploy.sh` do checkout que já está no servidor** (`/opt/mf-servicedesk`, seção 6), com o repositório de imagens fixo. Ele **não** faz `git pull` nem executa scripts do commit novo. Logo, os scripts do servidor podem ser mais antigos que a imagem implantada. Atualizá-los é um passo separado e revisado: na sessão SSM, `cd /opt/mf-servicedesk && git fetch && git checkout --detach <SHA revisado>`, leia o diff dos scripts e só então faça novos deploys.
+- Crie por change set, como na seção 3: `aws cloudformation create-change-set --stack-name mf-servicedesk-github-oidc ... --capabilities CAPABILITY_IAM`, revise (esperado: provedor, role e 2 documentos) e execute. Os nomes dos documentos são fixos (o workflow os encontra sem permissões extras); uma segunda stack igual conflita.
+
+### 16.5 Variáveis
+
+| Variável | Onde | Valor |
+| --- | --- | --- |
+| `AWS_DEPLOY_ROLE_ARN` | repositório ou environment | saída `DeployRoleArn` da stack OIDC |
+| `MF_DEPLOY_INSTANCE_ID` | repositório ou environment | saída `ApplicationInstanceId` da stack de fundação |
+| `MF_APP_HOSTNAME` | repositório ou environment | hostname DuckDNS, minúsculo, sem `https://` |
+| `AWS_DEPLOY_ENABLED` | **repositório** (o `if` do job não lê variáveis de environment) | `true` para ativar; ausente ou outro valor mantém o deploy pulado |
+
+O workflow valida o formato de cada uma e não imprime os valores. Não há segredos de repositório: o push usa `GITHUB_TOKEN` e a AWS usa OIDC.
+
+### 16.6 Verificações, rollback e limites
+
+Depois de um deploy: o resumo do run mostra os três resultados (comando, smoke, SHA). No servidor, `cat /var/lib/mf-servicedesk/deployed.env` e `docker ps`.
+
+**Rollback manual** (o workflow não o faz): Session Manager como root; leia `PREVIOUS_SHA` em `deployed.env` e rode `cd /opt/mf-servicedesk && bash infra/server/deploy.sh ghcr.io/mathfrancisco/mf-servicedesk <PREVIOUS_SHA>` (mesmo procedimento da seção 11). O pacote precisa continuar público e o SHA anterior ainda precisa existir no GHCR.
+
+Limites: servidor único, com interrupção curta a cada deploy; **rollback de imagem não desfaz migrations** (migrations devem ser compatíveis com a versão anterior); scripts do servidor não são atualizados automaticamente (16.4); runs pendentes antigos podem ser descartados (16.1); a primeira publicação real no GHCR e a role OIDC nunca foram exercitadas.
+
+### 16.7 O que foi testado localmente
+
+`actionlint 1.7.7` e `shellcheck` limpos; `cfn-lint` limpo no template OIDC; construção real das duas imagens e as verificações de publicação contra elas (e contra uma imagem propositalmente ruim); lógica de existência de tags contra um registry local descartável e contra um servidor simulado (pacote novo, ambas, só uma, 401/403/500, 404 sem código de registry, falha de rede, credencial recusada); espera e falha do SSM, verificação do SHA e smoke test (certificado confiável, não confiável, 503, conexão recusada) com um `aws` simulado. **Não testado:** qualquer execução no GitHub Actions, push para o GHCR real, resposta real do GHCR para pacote inexistente com credencial autenticada, `AssumeRoleWithWebIdentity`, documentos SSM na AWS, o `deploy.sh` via SSM (HOME/PATH do agente).
+## 17. Referências
 
 - [AWS CloudFormation: AWS::EC2::Instance](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-instance.html)
 - [AWS CloudFormation: AWS::EC2::EIP](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-eip.html)

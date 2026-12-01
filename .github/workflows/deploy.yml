@@ -1,0 +1,454 @@
+# CD for MF ServiceDesk (MF-027, SPEC-11).
+# Push to main (or manual run from main) -> reusable CI -> build/check/publish both images to GHCR
+# -> deploy through SSM (only when the owner enables it) -> smoke test -> deployed-SHA check.
+#
+# STATE: this workflow has NEVER run. The OIDC role (infra/cloudformation/mf-027-github-oidc.yaml)
+# does not exist yet, so the deploy job stays skipped until the repository variable
+# AWS_DEPLOY_ENABLED is set to exactly 'true'. Until then only CI + publish run.
+# See docs/infrastructure.md ("CD") for the one-time setup and the manual rollback.
+#
+# Safety rules kept here on purpose:
+# - Triggers are push to main and workflow_dispatch only. No pull_request, pull_request_target or
+#   workflow_run, so a pull request can never reach the registry token or the AWS role.
+# - Every job is guarded by github.ref == refs/heads/main (workflow_dispatch can pick any branch).
+# - Only the publish job has packages: write. Only the deploy job has id-token: write.
+# - Values from vars/needs reach shell scripts through env, never through ${{ }} inside a script.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AWS_REGION: us-east-1
+  # Fixed SSM command documents created by infra/cloudformation/mf-027-github-oidc.yaml.
+  SSM_DOCUMENT_DEPLOY: MF-ServiceDesk-Deploy
+  SSM_DOCUMENT_STATE: MF-ServiceDesk-DeployedSha
+
+jobs:
+  ci:
+    name: ci
+    if: ${{ github.ref == 'refs/heads/main' }}
+    # A job that calls a reusable workflow cannot set timeout-minutes; the called job has its own (20 min).
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: publish images
+    needs: ci
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    # Two runs for the same SHA never publish at the same time. Nothing is cancelled.
+    concurrency:
+      group: mf-servicedesk-publish-${{ github.sha }}
+      cancel-in-progress: false
+    outputs:
+      repository: ${{ steps.prep.outputs.repository }}
+      sha: ${{ steps.prep.outputs.sha }}
+    steps:
+      - name: Checkout the exact commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Prepare names and registry helpers
+        id: prep
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_SHA} =~ ^[0-9a-f]{40}$ ]] || { echo "ERRO: GITHUB_SHA invalido." >&2; exit 1; }
+          [[ ${GITHUB_ACTOR} =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] || { echo "ERRO: nome de ator inesperado." >&2; exit 1; }
+          image_path="${GITHUB_REPOSITORY,,}"
+          [[ ${image_path} =~ ^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*$ ]] || { echo "ERRO: repositorio invalido." >&2; exit 1; }
+          {
+            echo "image_path=${image_path}"
+            echo "repository=ghcr.io/${image_path}"
+            echo "sha=${GITHUB_SHA}"
+          } >>"${GITHUB_OUTPUT}"
+
+          # Helper sourced by the next steps. Needs: REGISTRY_URL TOKEN_URL IMAGE_PATH ACTOR GH_TOKEN.
+          # tag_state prints present|absent. ONLY a registry 404 carrying MANIFEST_UNKNOWN/NAME_UNKNOWN
+          # means "absent"; any other HTTP status, a network error or a bad credential fails the job.
+          # The credential is proven first: the token endpoint must answer 200 with a token.
+          cat >"${RUNNER_TEMP}/registry.sh" <<'EOF'
+          ACCEPT='application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
+          REG_CURL_CFG="${RUNNER_TEMP}/registry-curl.cfg"
+
+          registry_auth() {
+            local out code tok
+            (umask 077 && : >"${REG_CURL_CFG}")
+            [[ -n ${TOKEN_URL:-} ]] || return 0
+            out="$(mktemp)"
+            code="$(printf 'user = "%s:%s"\n' "${ACTOR}" "${GH_TOKEN}" | curl -K - --silent --show-error --max-time 20 \
+              --get --data-urlencode 'service=ghcr.io' --data-urlencode "scope=repository:${IMAGE_PATH}:pull,push" \
+              -o "${out}" -w '%{http_code}' "${TOKEN_URL}")" || { echo "ERRO: falha de rede ao obter token do registry." >&2; return 1; }
+            [[ ${code} == 200 ]] || { echo "ERRO: o registry recusou a credencial (HTTP ${code})." >&2; return 1; }
+            tok="$(jq -er '.token' "${out}")" || { echo "ERRO: resposta de token sem token." >&2; return 1; }
+            echo "::add-mask::${tok}"
+            (umask 077 && printf 'header = "Authorization: Bearer %s"\n' "${tok}" >"${REG_CURL_CFG}")
+          }
+
+          tag_state() { # <tag>
+            local tag=$1 body code
+            body="$(mktemp)"
+            code="$(curl -K "${REG_CURL_CFG}" --silent --show-error --max-time 20 --retry 2 --retry-delay 2 \
+              -H "Accept: ${ACCEPT}" -o "${body}" -w '%{http_code}' \
+              "${REGISTRY_URL}/v2/${IMAGE_PATH}/manifests/${tag}")" || { echo "ERRO: falha de rede ao consultar a tag ${tag}." >&2; return 1; }
+            case ${code} in
+              200) echo present ;;
+              404)
+                if jq -e '[.errors[]?.code] | any(. == "MANIFEST_UNKNOWN" or . == "NAME_UNKNOWN")' "${body}" >/dev/null 2>&1; then
+                  echo absent
+                else
+                  echo "ERRO: HTTP 404 sem erro de registry conhecido para ${tag}; nao tratado como ausente." >&2
+                  return 1
+                fi ;;
+              *)
+                echo "ERRO: HTTP ${code} ao consultar ${tag} (credencial, permissao ou indisponibilidade); nao tratado como ausente." >&2
+                return 1 ;;
+            esac
+          }
+          EOF
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${GH_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+
+      - name: Check which tags already exist
+        id: state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          IMAGE_PATH: ${{ steps.prep.outputs.image_path }}
+          REGISTRY_URL: https://ghcr.io
+          TOKEN_URL: https://ghcr.io/token
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source "${RUNNER_TEMP}/registry.sh"
+          registry_auth
+          runtime_state="$(tag_state "${GITHUB_SHA}")"
+          migrate_state="$(tag_state "${GITHUB_SHA}-migrate")"
+          echo "runtime=${runtime_state} migrate=${migrate_state}"
+          if [[ ${runtime_state} == present && ${migrate_state} == present ]]; then
+            echo "publish=false" >>"${GITHUB_OUTPUT}"
+            echo "As duas tags ja existem para este SHA: nada sera reconstruido nem sobrescrito."
+          elif [[ ${runtime_state} == absent && ${migrate_state} == absent ]]; then
+            echo "publish=true" >>"${GITHUB_OUTPUT}"
+          else
+            echo "ERRO: apenas uma das duas tags existe (runtime=${runtime_state}, migrate=${migrate_state})." >&2
+            echo "Publicacao anterior incompleta: apague a tag isolada em GitHub > Packages e rode o workflow de novo. Nada foi enviado." >&2
+            exit 1
+          fi
+
+      - name: Build both images
+        if: ${{ steps.state.outputs.publish == 'true' }}
+        env:
+          IMAGE_REPO: ${{ steps.prep.outputs.repository }}
+        run: |
+          set -euo pipefail
+          labels=(
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}"
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}"
+          )
+          docker build --platform linux/amd64 --target runtime "${labels[@]}" --tag "${IMAGE_REPO}:${GITHUB_SHA}" .
+          docker build --platform linux/amd64 --target migrate "${labels[@]}" --tag "${IMAGE_REPO}:${GITHUB_SHA}-migrate" .
+
+      - name: Check both images before pushing either
+        if: ${{ steps.state.outputs.publish == 'true' }}
+        env:
+          IMAGE_REPO: ${{ steps.prep.outputs.repository }}
+        run: |
+          set -euo pipefail
+          runtime="${IMAGE_REPO}:${GITHUB_SHA}"
+          migrate="${IMAGE_REPO}:${GITHUB_SHA}-migrate"
+          failures=0
+          fail() { echo "FALHA: $*" >&2; failures=$((failures + 1)); }
+
+          for image in "${runtime}" "${migrate}"; do
+            [[ "$(docker image inspect --format '{{.Architecture}}/{{.Os}}' "${image}")" == amd64/linux ]] || fail "${image}: plataforma diferente de linux/amd64"
+            [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${image}")" == "${GITHUB_SHA}" ]] || fail "${image}: label revision ausente ou diferente"
+            [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "${image}")" == "https://github.com/${GITHUB_REPOSITORY}" ]] || fail "${image}: label source ausente ou diferente"
+
+            configured_user="$(docker image inspect --format '{{.Config.User}}' "${image}")"
+            case ${configured_user} in ''|0|root|0:*|root:*) fail "${image}: USER configurado e '${configured_user:-vazio}' (root)" ;; esac
+            effective_uid="$(docker run --rm --pull never --network none --entrypoint id "${image}" -u)"
+            [[ ${effective_uid} =~ ^[0-9]+$ && ${effective_uid} != 0 ]] || fail "${image}: executa como uid ${effective_uid}"
+
+            # Scan as root only so find can read every directory; the image itself is never run as root otherwise.
+            env_files="$(docker run --rm --pull never --network none --user 0 --entrypoint find "${image}" / -xdev -path '*/node_modules' -prune -o -type f \( -name '.env' -o -name '.env.*' \) -print)"
+            [[ -z ${env_files} ]] || fail "${image}: contem arquivo .env: ${env_files}"
+          done
+
+          # Runtime image: no Prisma CLI (the Dockerfile also enforces this at build time).
+          if ! docker run --rm --pull never --network none --entrypoint sh "${runtime}" -c \
+            'test ! -e /app/node_modules/prisma && test ! -e /app/node_modules/.bin/prisma && test ! -e /app/node_modules/@prisma/engines'; then
+            fail "${runtime}: Prisma CLI presente na imagem runtime"
+          fi
+          # Migrate image: the Prisma CLI must be there, or the deploy could not migrate.
+          if ! docker run --rm --pull never --network none --entrypoint sh "${migrate}" -c 'test -f /app/node_modules/prisma/build/index.js'; then
+            fail "${migrate}: Prisma CLI ausente da imagem migrate"
+          fi
+
+          if ((failures > 0)); then
+            echo "ERRO: ${failures} verificacao(oes) falharam; nada foi enviado ao GHCR." >&2
+            exit 1
+          fi
+          echo "Verificacoes das duas imagens: ok."
+
+      - name: Push both images
+        if: ${{ steps.state.outputs.publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          IMAGE_PATH: ${{ steps.prep.outputs.image_path }}
+          IMAGE_REPO: ${{ steps.prep.outputs.repository }}
+          REGISTRY_URL: https://ghcr.io
+          TOKEN_URL: https://ghcr.io/token
+        run: |
+          set -euo pipefail
+          docker push "${IMAGE_REPO}:${GITHUB_SHA}"
+          docker push "${IMAGE_REPO}:${GITHUB_SHA}-migrate"
+          # shellcheck source=/dev/null
+          source "${RUNNER_TEMP}/registry.sh"
+          registry_auth
+          [[ "$(tag_state "${GITHUB_SHA}")" == present && "$(tag_state "${GITHUB_SHA}-migrate")" == present ]] \
+            || { echo "ERRO: as tags nao aparecem no registry depois do push." >&2; exit 1; }
+
+      - name: Summary
+        if: ${{ always() }}
+        env:
+          IMAGE_REPO: ${{ steps.prep.outputs.repository }}
+          PUBLISHED: ${{ steps.state.outputs.publish }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Publicacao das imagens"
+            echo "- Run: ${GITHUB_RUN_ID} (tentativa ${GITHUB_RUN_ATTEMPT})"
+            echo "- Repositorio: \`${IMAGE_REPO}\`"
+            echo "- SHA: \`${GITHUB_SHA}\`"
+            echo "- Resultado do job: ${JOB_STATUS}"
+            case ${PUBLISHED} in
+              true) echo "- Imagens construidas, verificadas e enviadas (runtime e migrate)." ;;
+              false) echo "- Tags ja existiam: nada foi reconstruido nem sobrescrito." ;;
+              *) echo "- Publicacao nao concluida (veja os passos acima)." ;;
+            esac
+          } >>"${GITHUB_STEP_SUMMARY}"
+
+      - name: Log out of GHCR
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          docker logout ghcr.io || true
+
+  deploy:
+    name: deploy to AWS
+    needs: [ci, publish]
+    # AWS_DEPLOY_ENABLED must be a REPOSITORY variable: job-level `if` cannot read environment variables.
+    if: ${{ github.ref == 'refs/heads/main' && vars.AWS_DEPLOY_ENABLED == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: production
+    permissions:
+      id-token: write
+    # One deploy at a time. cancel-in-progress is false, so a running deploy is never interrupted.
+    # Caveat: GitHub keeps at most ONE pending run per group; if several runs queue behind a running
+    # deploy, older pending runs are dropped. The newest commit still wins (it contains the older ones).
+    concurrency:
+      group: mf-servicedesk-production-deploy
+      cancel-in-progress: false
+    env:
+      AWS_PAGER: ''
+      AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      MF_DEPLOY_INSTANCE_ID: ${{ vars.MF_DEPLOY_INSTANCE_ID }}
+      MF_APP_HOSTNAME: ${{ vars.MF_APP_HOSTNAME }}
+      IMAGE_REPO: ${{ needs.publish.outputs.repository }}
+      DEPLOY_SHA: ${{ needs.publish.outputs.sha }}
+    steps:
+      - name: Validate configuration
+        run: |
+          set -euo pipefail
+          die() { echo "ERRO: $*" >&2; exit 1; }
+          role_re='^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]{1,512}$'
+          instance_re='^i-[0-9a-f]{8,17}$'
+          host_re='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'
+          [[ ${AWS_DEPLOY_ROLE_ARN:-} =~ ${role_re} ]] || die "variavel AWS_DEPLOY_ROLE_ARN ausente ou fora do formato esperado."
+          [[ ${MF_DEPLOY_INSTANCE_ID:-} =~ ${instance_re} ]] || die "variavel MF_DEPLOY_INSTANCE_ID ausente ou fora do formato esperado."
+          [[ ${#MF_APP_HOSTNAME} -le 253 && ${MF_APP_HOSTNAME:-} =~ ${host_re} ]] || die "variavel MF_APP_HOSTNAME ausente ou nao e um hostname minusculo valido."
+          [[ ${DEPLOY_SHA:-} =~ ^[0-9a-f]{40}$ ]] || die "SHA publicado ausente ou invalido."
+          [[ ${DEPLOY_SHA} == "${GITHUB_SHA}" ]] || die "o SHA publicado nao e o SHA desta execucao."
+          [[ ${IMAGE_REPO:-} =~ ^ghcr\.io/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*$ ]] || die "repositorio de imagem invalido."
+          echo "::add-mask::${AWS_DEPLOY_ROLE_ARN}"
+          echo "::add-mask::${MF_DEPLOY_INSTANCE_ID}"
+          echo "Configuracao validada (valores nao exibidos)."
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: mf-servicedesk-cd-${{ github.run_id }}
+          role-duration-seconds: 2700
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+
+      - name: Prepare SSM helper
+        run: |
+          set -euo pipefail
+          # Sourced by the next steps. ssm_run <document> <out-file> <limit-seconds> [Name=value ...]
+          # Succeeds only when the command invocation ends in status Success.
+          cat >"${RUNNER_TEMP}/ssm.sh" <<'EOF'
+          ssm_run() {
+            local doc=$1 out=$2 limit=$3
+            shift 3
+            local id status='' errors=0 deadline final
+            local args=(ssm send-command --document-name "${doc}" --instance-ids "${MF_DEPLOY_INSTANCE_ID}"
+              --comment "mf-servicedesk-cd run ${GITHUB_RUN_ID}" --timeout-seconds 60 --query Command.CommandId --output text)
+            if (($#)); then args+=(--parameters "$@"); fi
+            id="$(aws "${args[@]}")" || { echo "ERRO: send-command falhou (permissao, documento ou instancia)." >&2; return 1; }
+            [[ ${id} =~ ^[0-9a-f-]{36}$ ]] || { echo "ERRO: CommandId inesperado." >&2; return 1; }
+            echo "Comando SSM enviado (documento ${doc})."
+            deadline=$((SECONDS + limit))
+            final=''
+            while ((SECONDS < deadline)); do
+              if status="$(aws ssm get-command-invocation --command-id "${id}" --instance-id "${MF_DEPLOY_INSTANCE_ID}" --query Status --output text 2>/dev/null)"; then
+                errors=0
+                case ${status} in
+                  Success) final=Success; break ;;
+                  Pending|InProgress|Delayed|Cancelling) ;;
+                  *) final=${status}; break ;;
+                esac
+              else
+                errors=$((errors + 1))
+                if ((errors >= 6)); then
+                  echo "ERRO: sem resposta da API do SSM (6 tentativas seguidas); o comando pode ainda estar em execucao no servidor." >&2
+                  return 1
+                fi
+              fi
+              sleep 10
+            done
+            if [[ -z ${final} ]]; then
+              echo "ERRO: tempo limite (${limit}s) esperando o comando; ele pode ainda estar em execucao no servidor. Confira antes de repetir." >&2
+              return 1
+            fi
+            aws ssm get-command-invocation --command-id "${id}" --instance-id "${MF_DEPLOY_INSTANCE_ID}" \
+              --query StandardOutputContent --output text >"${out}" 2>/dev/null || : >"${out}"
+            aws ssm get-command-invocation --command-id "${id}" --instance-id "${MF_DEPLOY_INSTANCE_ID}" \
+              --query StandardErrorContent --output text >"${out}.err" 2>/dev/null || : >"${out}.err"
+            echo "Status final do comando SSM: ${final}"
+            [[ ${final} == Success ]]
+          }
+
+          # Prints a bounded, sanitized tail of a file; the "| " prefix keeps server text from
+          # being read as workflow commands.
+          show_tail() { # <file> <label>
+            echo "--- $2 (ultimas 40 linhas, max 300 colunas)"
+            tail -n 40 "$1" | cut -c1-300 | LC_ALL=C tr -cd '\11\12\40-\176' | sed 's/^/| /'
+          }
+          EOF
+
+      - name: Deploy through SSM
+        id: deploy
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source "${RUNNER_TEMP}/ssm.sh"
+          out="${RUNNER_TEMP}/deploy.out"
+          rc=0
+          ssm_run "${SSM_DOCUMENT_DEPLOY}" "${out}" 1200 "Sha=${DEPLOY_SHA}" || rc=$?
+          show_tail "${out}" stdout || true
+          show_tail "${out}.err" stderr || true
+          exit "${rc}"
+
+      - name: Smoke test (health and readiness)
+        id: smoke
+        run: |
+          set -euo pipefail
+          probe() { # <path> <expected-fragment>
+            local path=$1 expected=$2 attempt code http body
+            body="$(mktemp)"
+            for attempt in $(seq 1 12); do
+              code=0
+              http="$(curl --silent --show-error --max-time 10 --proto '=https' --tlsv1.2 \
+                --output "${body}" --write-out '%{http_code}' "https://${MF_APP_HOSTNAME}${path}" 2>/dev/null)" || code=$?
+              if ((code == 0)) && [[ ${http} == 200 ]] && grep -q "${expected}" "${body}"; then
+                echo "${path}: ok (tentativa ${attempt})"
+                return 0
+              fi
+              echo "${path}: tentativa ${attempt} falhou (curl=${code}, http=${http:-000})"
+              sleep 5
+            done
+            return 1
+          }
+          probe /api/health '"status":"ok"'
+          probe /api/ready '"status":"ready"'
+
+      - name: Confirm the deployed SHA
+        id: verify
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source "${RUNNER_TEMP}/ssm.sh"
+          out="${RUNNER_TEMP}/state.out"
+          ssm_run "${SSM_DOCUMENT_STATE}" "${out}" 300 || { show_tail "${out}.err" stderr || true; exit 1; }
+          state_sha="$(sed -n 's/^SHA=\([0-9a-f]\{40\}\)$/\1/p' "${out}" | head -n 1)"
+          previous_sha="$(sed -n 's/^PREVIOUS_SHA=\([0-9a-f]\{40\}\)$/\1/p' "${out}" | head -n 1)"
+          running_image="$(sed -n 's/^RUNNING_IMAGE=\(.*\)$/\1/p' "${out}" | head -n 1 | tr -cd 'a-z0-9./:_-')"
+          running="$(sed -n 's/^RUNNING=\(.*\)$/\1/p' "${out}" | head -n 1)"
+          echo "previous_sha=${previous_sha}" >>"${GITHUB_OUTPUT}"
+          [[ ${state_sha} == "${DEPLOY_SHA}" ]] || { echo "ERRO: deployed.env no servidor nao esta no SHA esperado (${state_sha:-vazio})." >&2; exit 1; }
+          [[ ${running} == true ]] || { echo "ERRO: container nao esta em execucao." >&2; exit 1; }
+          [[ ${running_image} == "${IMAGE_REPO}:${DEPLOY_SHA}" ]] || { echo "ERRO: container em execucao usa outra imagem (${running_image:-vazio})." >&2; exit 1; }
+          echo "SHA implantado confere: ${DEPLOY_SHA}"
+
+      - name: Summary
+        if: ${{ always() }}
+        env:
+          DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          PREVIOUS_SHA: ${{ steps.verify.outputs.previous_sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Deploy"
+            echo "- Run: ${GITHUB_RUN_ID} (tentativa ${GITHUB_RUN_ATTEMPT})"
+            echo "- SHA: \`${DEPLOY_SHA}\`"
+            echo "- Comando de deploy (SSM): ${DEPLOY_OUTCOME}"
+            echo "- Smoke test /api/health e /api/ready: ${SMOKE_OUTCOME}"
+            echo "- SHA implantado confere: ${VERIFY_OUTCOME}"
+            if [[ -n ${PREVIOUS_SHA} ]]; then echo "- Versao anterior (para rollback manual): \`${PREVIOUS_SHA}\`"; fi
+          } >>"${GITHUB_STEP_SUMMARY}"
+
+      - name: Manual rollback instructions
+        if: ${{ failure() }}
+        env:
+          PREVIOUS_SHA: ${{ steps.verify.outputs.previous_sha }}
+        run: |
+          set -euo pipefail
+          cat <<'EOF'
+          O deploy ou a verificacao falhou. Este workflow NAO faz rollback automatico.
+          O deploy.sh no servidor ja restaura a imagem anterior sozinho quando a nova nao fica saudavel;
+          confirme o estado real antes de agir:
+            1. EC2 > Connect > Session Manager, como root: cat /var/lib/mf-servicedesk/deployed.env
+            2. Para voltar a uma versao anterior: cd /opt/mf-servicedesk &&
+               bash infra/server/deploy.sh ghcr.io/<dono>/mf-servicedesk <SHA-anterior-de-40-caracteres>
+            3. Rollback de imagem NAO desfaz migrations. Veja docs/infrastructure.md (secoes CD e 11).
+          EOF
+          if [[ -n ${PREVIOUS_SHA} ]]; then echo "Versao anterior registrada no servidor: ${PREVIOUS_SHA}"; fi
