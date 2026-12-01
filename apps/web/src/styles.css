@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+/* Tokens da SPEC-05. Os tons "-ink" são variações mais escuras para texto pequeno (AA). */
+@theme {
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --color-primary: #0f172a;
+  --color-accent: #2563eb;
+  --color-accent-strong: #1d4ed8;
+  --color-success: #10b981;
+  --color-warning: #f59e0b;
+  --color-danger: #ef4444;
+  --color-secondary: #64748b;
+  --color-canvas: #f8fafc;
+  --color-surface: #ffffff;
+  --color-muted: #475569;
+  --color-line: #cbd5e1;
+  --color-danger-ink: #b91c1c;
+  --color-success-ink: #047857;
+  --color-warning-ink: #92400e;
+}
+
+@layer base {
+  html { font-family: var(--font-sans); }
+  body { background: var(--color-canvas); color: var(--color-primary); min-width: 320px; }
+  button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--color-accent); outline-offset: 2px; }
+  .on-dark :focus-visible { outline-color: #fff; }
+}
+
+.tabular { font-variant-numeric: tabular-nums; }
+
+.spinner {
+  animation: spin 0.8s linear infinite;
+  border: 3px solid var(--color-line);
+  border-radius: 9999px;
+  border-top-color: var(--color-accent);
+  height: 1.25rem;
+  width: 1.25rem;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Tabelas: viram cartões empilhados em telas estreitas, sem rolagem lateral da página. */
+.data-table { border-collapse: collapse; width: 100%; }
+.data-table th, .data-table td { overflow-wrap: break-word; padding: 0.75rem; text-align: left; vertical-align: middle; }
+.data-table th { color: var(--color-muted); font-size: 0.8125rem; font-weight: 600; }
+.data-table thead tr, .data-table tbody tr { border-bottom: 1px solid #e2e8f0; }
+.data-table tbody tr:last-child { border-bottom: 0; }
+.data-table td { color: #1e293b; }
+.data-table .nowrap { white-space: nowrap; }
+.data-table .break-any { overflow-wrap: anywhere; }
+
+@media (max-width: 1023px) {
+  .data-table thead { height: 1px; margin: -1px; overflow: hidden; position: absolute; width: 1px; clip: rect(0, 0, 0, 0); }
+  .data-table, .data-table tbody, .data-table tr, .data-table td { display: block; }
+  .data-table tbody tr { padding: 0.5rem 0.75rem; }
+  .data-table td { overflow-wrap: anywhere; align-items: baseline; display: flex; gap: 1rem; justify-content: space-between; padding: 0.35rem 0; text-align: right; }
+  .data-table td::before { color: var(--color-muted); content: attr(data-label); flex: none; font-size: 0.8125rem; font-weight: 600; text-align: left; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,62 @@
+# Rendered by infra/server/render-nginx.sh for __HOSTNAME__. Do not edit by hand.
+# The app sends HSTS through Helmet, so no Strict-Transport-Security header here.
+server_tokens off;
+
+server {
+    listen 80 default_server;
+    server_name __HOSTNAME__;
+
+    # ACME HTTP-01 challenge (certificate issue and renewal).
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+#BEGIN_HTTP_ONLY
+    # Before the certificate exists: nothing else is served over HTTP.
+    location / {
+        return 404;
+    }
+#END_HTTP_ONLY
+#BEGIN_TLS
+    location / {
+        return 301 https://__HOSTNAME__$request_uri;
+    }
+#END_TLS
+}
+#BEGIN_TLS
+
+server {
+    listen 443 ssl default_server;
+    http2 on;
+    server_name __HOSTNAME__;
+
+    ssl_certificate     /etc/letsencrypt/live/__HOSTNAME__/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/__HOSTNAME__/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers off;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:MFSD_SSL:10m;
+    ssl_session_tickets off;
+
+    # The API accepts JSON up to 100 kB; keep a little headroom so the app answers with its own 413.
+    client_max_body_size 110k;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        # Overwrite, never append: the app trusts this proxy for req.ip.
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+    }
+}
+#END_TLS

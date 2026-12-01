@@ -1,0 +1,193 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  MF ServiceDesk MF-027 - GitHub Actions OIDC deploy role plus two fixed SSM command documents.
+  PREPARED FOR REVIEW ONLY: this stack has NOT been created. Do not create it before reading
+  docs/infrastructure.md (section "CD"), especially the production environment setup.
+
+# What this stack allows, in one sentence: GitHub Actions jobs of ONE repository that run in ONE
+# environment can send ONE of TWO fixed SSM documents to ONE EC2 instance and read the result.
+# It does NOT allow AWS-RunShellScript (arbitrary root commands), IAM, EC2, RDS or Secrets Manager.
+#
+# The deploy document runs infra/server/deploy.sh from the checkout that already exists on the
+# server (ServerCheckoutDir). It never runs git pull and never runs scripts from the new commit, so
+# the scripts on the server can be OLDER than the image being deployed. Updating those scripts is a
+# separate, reviewed step done by hand (docs/infrastructure.md).
+
+Parameters:
+  GitHubSubjectPrefix:
+    Type: String
+    # No default on purpose: the right value depends on how GitHub issues the token for this repository.
+    # Immutable form (repositories created on/after 2026-07-15 or opted in): repo:<owner>@<owner-id>/<repo>@<repo-id>
+    # Classic form (older repositories that did not opt in):                  repo:<owner>/<repo>
+    # Read the value GitHub will really use (read-only, no secret involved):
+    #   gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+    # (when use_default is true and the field is absent, the classic form applies).
+    AllowedPattern: '^repo:[A-Za-z0-9-]{1,39}(@[0-9]{1,20})?/[A-Za-z0-9._-]{1,100}(@[0-9]{1,20})?$'
+    ConstraintDescription: >-
+      Must look like repo:owner/repo or repo:owner@123/repo@456 (value of sub_claim_prefix).
+    Description: >-
+      Subject prefix GitHub puts in the OIDC token (the "sub_claim_prefix" of the repository).
+      The trust policy appends ":environment:<GitHubEnvironment>" to it.
+  GitHubEnvironment:
+    Type: String
+    Default: production
+    AllowedPattern: '^[A-Za-z0-9._-]{1,60}$'
+    ConstraintDescription: Letters, digits, dot, underscore and dash only (a colon would be encoded as %3A in the token).
+    Description: >-
+      Name of the GitHub environment the deploy job uses. THIS ENVIRONMENT MUST ALLOW DEPLOYMENTS ONLY
+      FROM THE main BRANCH (Settings > Environments > Deployment branches) BEFORE this stack is created;
+      otherwise any branch that references it could assume the role.
+  ExistingOidcProviderArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws:iam::[0-9]{12}:oidc-provider/token\.actions\.githubusercontent\.com$'
+    ConstraintDescription: Empty, or the ARN of the existing GitHub OIDC provider of this account.
+    Description: >-
+      An account can have only ONE OIDC provider for https://token.actions.githubusercontent.com.
+      Leave empty to create it; if it already exists (aws iam list-open-id-connect-providers) pass its ARN
+      and it is reused as it is (it must already list sts.amazonaws.com as a client ID).
+  InstanceArn:
+    Type: String
+    AllowedPattern: '^arn:aws:ec2:us-east-1:[0-9]{12}:instance/i-[0-9a-f]{8,17}$'
+    ConstraintDescription: Must be the ARN of one EC2 instance in us-east-1.
+    Description: ARN of the single application instance (never a wildcard). Build it from the stack output ApplicationInstanceId of the foundation stack.
+  ImageRepository:
+    Type: String
+    Default: ghcr.io/mathfrancisco/mf-servicedesk
+    AllowedPattern: '^ghcr\.io/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*$'
+    ConstraintDescription: GHCR repository without a tag, lowercase.
+    Description: Image repository baked into the deploy document. GitHub cannot choose another one.
+  ServerCheckoutDir:
+    Type: String
+    Default: /opt/mf-servicedesk
+    AllowedPattern: '^/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$'
+    ConstraintDescription: Absolute path without dots or spaces.
+    Description: Checkout of this repository on the server, where infra/server/deploy.sh already exists (docs/infrastructure.md, section 6).
+
+Conditions:
+  CreateOidcProvider: !Equals [!Ref ExistingOidcProviderArn, '']
+
+Resources:
+  # No ThumbprintList: AWS verifies the GitHub JWKS endpoint with its own trusted CA library and uses
+  # thumbprints only as a fallback (AWS IAM User Guide, "Create an OpenID Connect (OIDC) identity provider in IAM").
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateOidcProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+
+  # Fixed command: deploys <ImageRepository>:<Sha> using the scripts that are ALREADY on the server.
+  DeployDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      Name: MF-ServiceDesk-Deploy
+      DocumentType: Command
+      UpdateMethod: NewVersion
+      TargetType: /AWS::EC2::Instance
+      Content:
+        schemaVersion: '2.2'
+        description: >-
+          MF ServiceDesk: deploy one commit SHA with infra/server/deploy.sh from the existing server checkout.
+          No git pull and no script from the new commit is run. The only input is the 40-character SHA.
+        parameters:
+          Sha:
+            type: String
+            description: Full 40-character lowercase hexadecimal commit SHA.
+            allowedPattern: '^[0-9a-f]{40}$'
+            minChars: 40
+            maxChars: 40
+        mainSteps:
+          - action: aws:runShellScript
+            name: deploy
+            inputs:
+              timeoutSeconds: '1200'
+              runCommand:
+                - !Sub |
+                  set -eo pipefail
+                  export HOME=/root
+                  cd '${ServerCheckoutDir}'
+                  test -f infra/server/deploy.sh
+                  bash infra/server/deploy.sh '${ImageRepository}' '{{ Sha }}'
+
+  # Fixed, read-only command: reports what is deployed. Prints only SHAs, the image reference and a boolean.
+  DeployedShaDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      Name: MF-ServiceDesk-DeployedSha
+      DocumentType: Command
+      UpdateMethod: NewVersion
+      TargetType: /AWS::EC2::Instance
+      Content:
+        schemaVersion: '2.2'
+        description: >-
+          MF ServiceDesk: read-only report of the deployed version (state file written by deploy.sh and
+          the image of the running container). Takes no parameters and changes nothing.
+        mainSteps:
+          - action: aws:runShellScript
+            name: report
+            inputs:
+              timeoutSeconds: '120'
+              runCommand:
+                - |
+                  set -eo pipefail
+                  export HOME=/root
+                  state_file=/var/lib/mf-servicedesk/deployed.env
+                  test -r "$state_file"
+                  grep -E '^(SHA|PREVIOUS_SHA)=([0-9a-f]{40})?$' "$state_file"
+                  running=$(docker inspect mf-servicedesk | jq -r '.[0].State.Running')
+                  image=$(docker inspect mf-servicedesk | jq -r '.[0].Config.Image')
+                  printf 'RUNNING=%s\n' "$running"
+                  printf 'RUNNING_IMAGE=%s\n' "$image"
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: GitHub Actions deploy role for MF ServiceDesk (fixed SSM documents, one instance).
+      # AWS minimum. The workflow asks for 45 minutes (role-duration-seconds: 2700).
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If [CreateOidcProvider, !Ref GitHubOidcProvider, !Ref ExistingOidcProviderArn]
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub '${GitHubSubjectPrefix}:environment:${GitHubEnvironment}'
+      Policies:
+        - PolicyName: mf-servicedesk-deploy-fixed-ssm-commands
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SendOnlyTheTwoFixedDocumentsToTheOneInstance
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${DeployDocument}'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${DeployedShaDocument}'
+                  - !Ref InstanceArn
+              # ssm:GetCommandInvocation does not support resource-level permissions in IAM, so "*" is the
+              # only scope AWS accepts. The role can therefore read the status/output of commands in this
+              # account and region; it still cannot send any command other than the two above.
+              - Sid: ReadCommandResult
+                Effect: Allow
+                Action: ssm:GetCommandInvocation
+                Resource: '*'
+
+Outputs:
+  DeployRoleArn:
+    Description: Value of the GitHub variable AWS_DEPLOY_ROLE_ARN.
+    Value: !GetAtt DeployRole.Arn
+  DeployDocumentName:
+    Description: Must equal SSM_DOCUMENT_DEPLOY in .github/workflows/deploy.yml.
+    Value: !Ref DeployDocument
+  DeployedShaDocumentName:
+    Description: Must equal SSM_DOCUMENT_STATE in .github/workflows/deploy.yml.
+    Value: !Ref DeployedShaDocument
+  OidcProviderArn:
+    Description: OIDC provider used by the trust policy.
+    Value: !If [CreateOidcProvider, !Ref GitHubOidcProvider, !Ref ExistingOidcProviderArn]

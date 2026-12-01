@@ -1,0 +1,496 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  MF ServiceDesk foundation (MF-024/025/028): one SSM-managed EC2 instance with an
+  Elastic IP, a private single-AZ MySQL 8.4 RDS instance that requires TLS, a CPU
+  alarm with an SNS email topic, and a monthly cost budget. The application is
+  deployed afterwards with the scripts in infra/server.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: mf-servicedesk
+    AllowedPattern: '^[a-z][a-z0-9-]{1,20}$'
+    Description: Lowercase resource-name prefix.
+  VpcCidr:
+    Type: String
+    Default: 10.20.0.0/16
+    Description: Non-overlapping VPC CIDR.
+  PublicSubnetACidr:
+    Type: String
+    Default: 10.20.0.0/24
+  PublicSubnetBCidr:
+    Type: String
+    Default: 10.20.1.0/24
+  PrivateDbSubnetACidr:
+    Type: String
+    Default: 10.20.10.0/24
+  PrivateDbSubnetBCidr:
+    Type: String
+    Default: 10.20.11.0/24
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: >-
+      Public SSM parameter for the AL2023 x86_64 AMI. A newer AMI can replace the
+      instance on a stack update, so review the change set first.
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues:
+      - t3.micro
+      - t3.small
+    Description: Start with t3.micro; resize only after recording a measurement.
+  DbInstanceClass:
+    Type: String
+    Default: db.t3.micro
+    AllowedValues:
+      - db.t3.micro
+    Description: Only db.t3.micro is allowed (the AWS Free plan does not allow larger RDS classes).
+  DbName:
+    Type: String
+    Default: servicedesk
+    AllowedPattern: '^[a-zA-Z][a-zA-Z0-9]{0,63}$'
+  DbMasterUsername:
+    Type: String
+    Default: sd_admin
+    AllowedPattern: '^[a-zA-Z][a-zA-Z0-9_]{0,15}$'
+    ConstraintDescription: 1-16 letters, numbers, or underscores; begins with a letter.
+  AlertEmail:
+    Type: String
+    NoEcho: true
+    AllowedPattern: '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
+    ConstraintDescription: A valid email address. No default on purpose.
+    Description: >-
+      Receives CloudWatch alarm mail (SNS; you must confirm the subscription) and budget
+      alerts. Used by both, hidden from console and API output.
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 20
+    MinValue: 1
+    Description: >-
+      Monthly cost budget in USD. It only sends alerts (actual 50%, actual 80%, forecast 100%);
+      it does not stop any spending.
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-vpc'
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-igw'
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref Vpc
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-public'
+
+  PublicInternetRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: !Ref PublicSubnetACidr
+      MapPublicIpOnLaunch: true
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-public-a'
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: !Ref PublicSubnetBCidr
+      MapPublicIpOnLaunch: true
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-public-b'
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnetA
+
+  PublicSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnetB
+
+  PrivateDbSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: !Ref PrivateDbSubnetACidr
+      MapPublicIpOnLaunch: false
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-db-a'
+
+  PrivateDbSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: !Ref PrivateDbSubnetBCidr
+      MapPublicIpOnLaunch: false
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-db-b'
+
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private DB subnets in two Availability Zones.
+      SubnetIds:
+        - !Ref PrivateDbSubnetA
+        - !Ref PrivateDbSubnetB
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-db-subnets'
+
+  ApplicationSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Public HTTPS/HTTP only; SSM replaces SSH.
+      SecurityGroupEgress:
+        - Description: HTTPS package and image retrieval
+          IpProtocol: tcp
+          CidrIp: 0.0.0.0/0
+          FromPort: 443
+          ToPort: 443
+        - Description: VPC DNS resolver
+          IpProtocol: udp
+          CidrIp: !Ref VpcCidr
+          FromPort: 53
+          ToPort: 53
+        - Description: VPC DNS resolver
+          IpProtocol: tcp
+          CidrIp: !Ref VpcCidr
+          FromPort: 53
+          ToPort: 53
+        - Description: MySQL to the private RDS instance
+          IpProtocol: tcp
+          DestinationSecurityGroupId: !Ref DatabaseSecurityGroup
+          FromPort: 3306
+          ToPort: 3306
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-app-sg'
+
+  ApplicationHttpIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: HTTP redirect and ACME HTTP-01 validation for MF-025.
+      GroupId: !Ref ApplicationSecurityGroup
+      IpProtocol: tcp
+      CidrIp: 0.0.0.0/0
+      FromPort: 80
+      ToPort: 80
+
+  ApplicationHttpsIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: Public HTTPS.
+      GroupId: !Ref ApplicationSecurityGroup
+      IpProtocol: tcp
+      CidrIp: 0.0.0.0/0
+      FromPort: 443
+      ToPort: 443
+
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: MySQL only from the application security group.
+      # An empty list can leave the default allow-all egress rule in place. This single rule
+      # (the one AWS CDK uses for allowAllOutbound=false) replaces it and matches no real traffic.
+      SecurityGroupEgress:
+        - Description: Placeholder that blocks the default allow-all egress; matches no traffic.
+          CidrIp: 255.255.255.255/32
+          IpProtocol: icmp
+          FromPort: 252
+          ToPort: 86
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-db-sg'
+
+  DatabaseMysqlIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: MySQL from the single application instance only.
+      GroupId: !Ref DatabaseSecurityGroup
+      IpProtocol: tcp
+      SourceSecurityGroupId: !Ref ApplicationSecurityGroup
+      FromPort: 3306
+      ToPort: 3306
+
+  SsmInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: ReadOnlyDatabaseCredentials
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Ref on a secret returns its full ARN including the random suffix: an exact match.
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref DbCredentials
+        # SecureString parameters cannot be created by CloudFormation. db-setup.sh creates these
+        # two (app and migration config, free standard tier, default aws/ssm key) on first run, so
+        # write access is limited to exactly these ARNs and never to the secret above.
+        - PolicyName: AppConfigParameters
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:PutParameter
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/app-env'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/migrate-env'
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-ssm-role'
+
+  SsmInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref SsmInstanceRole
+
+  DbCredentials:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: !Sub 'MF ServiceDesk RDS master credentials for ${ProjectName}.'
+      GenerateSecretString:
+        SecretStringTemplate: !Sub '{"username":"${DbMasterUsername}"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludeCharacters: '"@/\\'
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-rds-credentials'
+
+  DbParameterGroup:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Description: MF ServiceDesk MySQL 8.4 - TLS required for every connection.
+      Family: mysql8.4
+      Parameters:
+        require_secure_transport: '1'
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-mysql84'
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      AllocatedStorage: '20'
+      AutoMinorVersionUpgrade: true
+      BackupRetentionPeriod: 1
+      DBInstanceClass: !Ref DbInstanceClass
+      DBInstanceIdentifier: !Sub '${ProjectName}-mysql'
+      DBName: !Ref DbName
+      DBParameterGroupName: !Ref DbParameterGroup
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      Engine: mysql
+      # Matches local MySQL 8.4. Disabling Extended Support makes creation fail
+      # instead of incurring charges if the version leaves standard support.
+      EngineVersion: '8.4'
+      EngineLifecycleSupport: open-source-rds-extended-support-disabled
+      MasterUsername: !Ref DbMasterUsername
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${DbCredentials}:SecretString:password}}'
+      MultiAZ: false
+      Port: 3306
+      PubliclyAccessible: false
+      StorageEncrypted: true
+      StorageType: gp3
+      VPCSecurityGroups:
+        - !Ref DatabaseSecurityGroup
+
+  ApplicationInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            DeleteOnTermination: true
+            Encrypted: true
+            VolumeSize: 10
+            VolumeType: gp3
+      CreditSpecification:
+        CPUCredits: standard # unlimited can add charges
+      IamInstanceProfile: !Ref SsmInstanceProfile
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+      SecurityGroupIds:
+        - !Ref ApplicationSecurityGroup
+      SubnetId: !Ref PublicSubnetA
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-app'
+
+  ApplicationElasticIp:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref ApplicationInstance
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-eip'
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: MF ServiceDesk alerts
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  CpuHighAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: EC2 CPU above 70% for 3 consecutive 5-minute periods (basic monitoring, no extra cost).
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref ApplicationInstance
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: 70
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+      OKActions:
+        - !Ref AlertTopic
+
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUsd
+          Unit: USD
+        CostTypes:
+          IncludeCredit: false # count usage before credits so credits cannot hide real usage
+          IncludeRefund: false
+          IncludeTax: true
+          IncludeSubscription: true
+          IncludeSupport: true
+          IncludeUpfront: true
+          IncludeRecurring: true
+          IncludeOtherSubscription: true
+          IncludeDiscount: true
+          UseBlended: false
+          UseAmortized: false
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 50
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+Outputs:
+  ApplicationInstanceId:
+    Description: Instance ID for Session Manager and later deployment.
+    Value: !Ref ApplicationInstance
+  ApplicationPublicIp:
+    Description: Elastic IP of the application; point the DuckDNS hostname here.
+    Value: !Ref ApplicationElasticIp
+  ElasticIpAllocationId:
+    Description: Allocation ID; release it when tearing down if it is ever left behind (public IPv4 is billed even when idle).
+    Value: !GetAtt ApplicationElasticIp.AllocationId
+  ConfigParameterPrefix:
+    Description: SSM parameter prefix used by db-setup.sh (parameters app-env and migrate-env are created at runtime, not by this stack).
+    Value: !Sub '/${ProjectName}'
+  AlertTopicArn:
+    Description: SNS topic for the CPU alarm; confirm the email subscription.
+    Value: !Ref AlertTopic
+  DatabaseEndpointAddress:
+    Description: Private MySQL hostname for the application configuration.
+    Value: !GetAtt Database.Endpoint.Address
+  DatabaseEndpointPort:
+    Description: Private MySQL port.
+    Value: !GetAtt Database.Endpoint.Port
+  DatabaseCredentialsSecretArn:
+    Description: Secrets Manager ARN only; retrieve the value through a least-privilege deployment role.
+    Value: !Ref DbCredentials
+  ApplicationSecurityGroupId:
+    Description: Security group used by the application instance.
+    Value: !Ref ApplicationSecurityGroup
+  DatabaseSecurityGroupId:
+    Description: Security group allowing MySQL only from the application group.
+    Value: !Ref DatabaseSecurityGroup

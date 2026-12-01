@@ -1,20 +1,39 @@
+import { PrismaClient } from '@prisma/client';
 import { createApp } from './app.js';
+import { createDatabaseHealth } from './config/database.js';
+import { loadConfig } from './config/environment.js';
+import { createPrismaDependencies } from './dependencies.js';
+import { createLogger } from './shared/logger.js';
+import { createShutdown } from './shutdown.js';
 
-const port = Number(process.env.PORT ?? '3000');
+const config = loadConfig();
+const logger = createLogger(config.logLevel);
+const database = createDatabaseHealth(config.databaseUrl, { requireVerifiedTls: config.requireVerifiedTls });
+const prisma = new PrismaClient();
 
-if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error('PORT deve ser um inteiro de 1 a 65535.');
-}
-
-const server = createApp().listen(port, () => {
-  console.info(`MF ServiceDesk na porta ${port}`);
+const server = createApp({
+  database,
+  ...createPrismaDependencies(prisma),
+  logger,
+  auth: {
+    jwtSecret: config.jwtSecret,
+    jwtExpiresIn: config.jwtExpiresIn,
+    appOrigin: config.appOrigin,
+    cookieSecure: config.cookieSecure,
+  },
+}).listen(config.port, () => {
+  console.info(`MF ServiceDesk na porta ${config.port}`);
 });
 
-function shutdown() {
-  server.close((error) => {
-    if (error) process.exitCode = 1;
-  });
-}
+const shutdown = createShutdown({
+  server,
+  closers: [
+    { name: 'database', close: () => database.close() },
+    { name: 'prisma', close: () => prisma.$disconnect() },
+  ],
+  logger,
+  exit: (code) => process.exit(code),
+});
 
-process.once('SIGTERM', shutdown);
-process.once('SIGINT', shutdown);
+process.on('SIGTERM', () => void shutdown());
+process.on('SIGINT', () => void shutdown());
