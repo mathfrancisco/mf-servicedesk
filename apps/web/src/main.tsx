@@ -1,13 +1,13 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { App } from './App';
+import './styles.css';
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Elemento root ausente.');
 
 createRoot(root).render(
   <StrictMode>
-    <main>
-      <h1>MF ServiceDesk</h1>
-    </main>
+    <App />
   </StrictMode>,
 );
